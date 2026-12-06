@@ -21,6 +21,19 @@ jobs:
           sudo docker system prune -af
           df -h
 
+      - name: Configure runner memory
+        run: |
+          free -h
+          df -h
+          if [ "$(df --output=avail -BG / | tail -1 | tr -dc '0-9')" -gt 45 ]; then
+            sudo fallocate -l 8G /gpu-swapfile
+            sudo chmod 600 /gpu-swapfile
+            sudo mkswap /gpu-swapfile
+            sudo swapon /gpu-swapfile
+          fi
+          sudo sysctl vm.swappiness=20
+          free -h
+
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -55,7 +68,8 @@ jobs:
           sed -i '/^clone_at droidvm-guest-additions /d' \
             1_build_crosvm_prepare.sh
 
-          bash 1_build_crosvm_prepare.sh
+          sed -i 's/repo sync -c/repo sync -c -j2/g' 1_build_crosvm_prepare.sh
+          nice -n 10 bash 1_build_crosvm_prepare.sh
           df -h
 
       - name: Integrate GPU fix
@@ -75,8 +89,10 @@ jobs:
 
       - name: Compile CrosVM
         run: |
-          sed -i 's/-j8/-j4/g' 2_build_crosvm.sh
-          bash 2_build_crosvm.sh
+          sed -i 's/-j8/-j2/g' 2_build_crosvm.sh
+          free -h
+          df -h
+          nice -n 10 bash 2_build_crosvm.sh
 
       - name: Upload patched runtime
         uses: actions/upload-artifact@v4

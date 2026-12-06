@@ -7,6 +7,8 @@ on:
 
 jobs:
   build:
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 350
 
@@ -119,7 +121,28 @@ jobs:
             echo "$marker OK"
           done
 
+      - name: Publish Runtime Release
+        id: release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          TAG="runtime-v3-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          tar -czf runtime-v3.tar.gz -C crosvm_out .
+          sha256sum runtime-v3.tar.gz > runtime-v3.sha256
+
+          for attempt in 1 2 3 4 5; do
+            if { gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --title "$TAG" --notes "Experimental ARM64 GPU runtime"; } && gh release upload "$TAG" runtime-v3.tar.gz runtime-v3.sha256 --clobber; then
+              exit 0
+            fi
+            sleep 20
+          done
+          exit 1
+
       - name: Upload patched runtime
+        continue-on-error: ${{ steps.release.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: droidvm-crosvm-gpu-fix-arm64

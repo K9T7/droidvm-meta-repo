@@ -1,0 +1,86 @@
+name: DroidVM GPU Fix ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows-gpu-fix]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo docker system prune -af
+          df -h
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            git curl python3 build-essential \
+            gawk flex bison zip unzip \
+            libxml2-utils xsltproc \
+            bc binutils-aarch64-linux-gnu \
+            libssl-dev libncurses-dev
+
+          mkdir -p "$HOME/bin"
+          curl -fsSL \
+            https://storage.googleapis.com/git-repo-downloads/repo \
+            -o "$HOME/bin/repo"
+
+          chmod +x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+          rustup target add aarch64-unknown-none-softfloat
+
+          git config --global user.name "GPU Build"
+          git config --global user.email "build@example.com"
+
+      - name: Prepare Android sources
+        run: |
+          git switch -C windows-gpu-fix
+
+          sed -i '/^clone_at mesa /d' \
+            1_build_crosvm_prepare.sh
+          sed -i '/^clone_at mesa-cross /d' \
+            1_build_crosvm_prepare.sh
+          sed -i '/^clone_at droidvm-guest-additions /d' \
+            1_build_crosvm_prepare.sh
+
+          bash 1_build_crosvm_prepare.sh
+          df -h
+
+      - name: Integrate GPU fix
+        run: |
+          cd crosvm_build/external/crosvm
+
+          git fetch --depth=1 \
+            https://github.com/K9T7/crosvm.git \
+            windows-gpu-fix
+
+          git checkout --detach FETCH_HEAD
+
+          git log -1 --oneline
+
+          grep -n 'GPU-2D-FIX' \
+            rutabaga_gfx/src/rutabaga_core.rs
+
+      - name: Compile CrosVM
+        run: |
+          sed -i 's/-j8/-j4/g' 2_build_crosvm.sh
+          bash 2_build_crosvm.sh
+
+      - name: Upload patched runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: droidvm-crosvm-gpu-fix-arm64
+          path: crosvm_out/
+          if-no-files-found: error

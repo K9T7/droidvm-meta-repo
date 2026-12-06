@@ -1,150 +1,216 @@
-name: DroidVM GPU Fix ARM64
+name: DroidVM GPU Fix ARM64 (resumable)
 
 on:
   workflow_dispatch:
+    inputs:
+      cache_epoch:
+        description: 'Keep 1 to reuse checkpoints; change only to rebuild from fresh sources'
+        default: '1'
+        required: true
+        type: string
   push:
     branches: [windows-gpu-fix]
+    paths: ['.github/workflows/build-gpu.yml', '.github/scripts/gpu-build-ci.sh']
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: droidvm-gpu-resumable-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GPU_SHA: c1ae99e54448e8cb1036081e7dcea9bad693f04d
+  SOURCE_KEY: gpu-source-r1-c1ae99e-d51db04-${{ inputs.cache_epoch || '1' }}
+  RUNTIME_KEY: gpu-runtime-r1-c1ae99e-d51db04-${{ inputs.cache_epoch || '1' }}
+  RELEASE_TAG: runtime-v3-${{ github.run_id }}
 
 jobs:
-  build:
-    permissions:
-      contents: write
+  prepare:
+    name: 1 - Prepare and checkpoint sources
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
-
+    timeout-minutes: 90
+    outputs:
+      runtime_hit: ${{ steps.runtime_probe.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Preflight verified GPU source
+        with:
+          persist-credentials: false
+      - name: Validate pinned GPU code
+        run: bash .github/scripts/gpu-build-ci.sh preflight
+      - name: Check for a completed runtime
+        id: runtime_probe
+        uses: actions/cache/restore@v4
+        with:
+          path: runtime-checkpoint
+          key: ${{ env.RUNTIME_KEY }}
+          lookup-only: true
+      - name: Check existing source checkpoint
+        if: steps.runtime_probe.outputs.cache-hit != 'true'
+        id: source_probe
+        uses: actions/cache/restore@v4
+        with:
+          path: crosvm_build
+          key: ${{ env.SOURCE_KEY }}
+          lookup-only: true
+      - name: Prepare fresh source tree
+        if: steps.runtime_probe.outputs.cache-hit != 'true' && steps.source_probe.outputs.cache-hit != 'true'
         run: |
-          git init "$RUNNER_TEMP/gpu-preflight"
-          cd "$RUNNER_TEMP/gpu-preflight"
-          git fetch --depth=1 https://github.com/K9T7/crosvm.git c1ae99e54448e8cb1036081e7dcea9bad693f04d
-          test "$(git rev-parse FETCH_HEAD)" = "c1ae99e54448e8cb1036081e7dcea9bad693f04d"
-          for marker in GPU-2D-FIX GPU-V3-WRITE GPU-V3-READ; do
-            git grep -q "$marker" FETCH_HEAD -- rutabaga_gfx/src
-            echo "$marker OK"
-          done
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /opt/ghc
-          sudo docker system prune -af
-          df -h
+          bash .github/scripts/gpu-build-ci.sh setup
+          bash .github/scripts/gpu-build-ci.sh prepare
+      - name: Save source checkpoint now
+        if: steps.runtime_probe.outputs.cache-hit != 'true' && steps.source_probe.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: crosvm_build
+          key: ${{ env.SOURCE_KEY }}
+      - name: Confirm source checkpoint is recoverable
+        if: steps.runtime_probe.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: crosvm_build
+          key: ${{ env.SOURCE_KEY }}
+          lookup-only: true
+          fail-on-cache-miss: true
 
-      - name: Configure runner memory
-        run: |
-          free -h
-          df -h
-          if [ "$(df --output=avail -BG / | tail -1 | tr -dc '0-9')" -gt 45 ]; then
-            sudo fallocate -l 8G /gpu-swapfile
-            sudo chmod 600 /gpu-swapfile
-            sudo mkswap /gpu-swapfile
-            sudo swapon /gpu-swapfile
-          fi
-          sudo sysctl vm.swappiness=20
-          free -h
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            git curl python3 build-essential \
-            gawk flex bison zip unzip \
-            libxml2-utils xsltproc \
-            bc binutils-aarch64-linux-gnu \
-            libssl-dev libncurses-dev
-
-          mkdir -p "$HOME/bin"
-          curl -fsSL \
-            https://storage.googleapis.com/git-repo-downloads/repo \
-            -o "$HOME/bin/repo"
-
-          chmod +x "$HOME/bin/repo"
-          echo "$HOME/bin" >> "$GITHUB_PATH"
-
-          rustup target add aarch64-unknown-none-softfloat
-
-          git config --global user.name "GPU Build"
-          git config --global user.email "build@example.com"
-
-      - name: Prepare Android sources
-        run: |
-          git switch -C windows-gpu-fix
-
-          sed -i '/^clone_at mesa /d' \
-            1_build_crosvm_prepare.sh
-          sed -i '/^clone_at mesa-cross /d' \
-            1_build_crosvm_prepare.sh
-          sed -i '/^clone_at droidvm-guest-additions /d' \
-            1_build_crosvm_prepare.sh
-
-          sed -i 's/repo sync -c/repo sync -c -j2/g' 1_build_crosvm_prepare.sh
-          nice -n 10 bash 1_build_crosvm_prepare.sh
-          df -h
-
-      - name: Integrate GPU fix
-        run: |
-          cd crosvm_build/external/crosvm
-
-          git fetch --depth=1 \
-            https://github.com/K9T7/crosvm.git \
-            c1ae99e54448e8cb1036081e7dcea9bad693f04d
-
-          git checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "c1ae99e54448e8cb1036081e7dcea9bad693f04d"
-
-          git log -1 --oneline
-
-          grep -n 'GPU-2D-FIX' \
-            rutabaga_gfx/src/rutabaga_core.rs
-
-      - name: Verify V3 source
-        run: |
-          cd crosvm_build/external/crosvm
-          git log -1 --oneline
-          grep -q GPU-V3-WRITE rutabaga_gfx/src/rutabaga_2d.rs
-          grep -q GPU-V3-READ rutabaga_gfx/src/rutabaga_2d.rs
-
-      - name: Compile CrosVM
-        run: |
-          sed -i 's/-j8/-j2/g' 2_build_crosvm.sh
-          free -h
-          df -h
-          nice -n 10 bash 2_build_crosvm.sh
-
-      - name: Verify V3 binary
-        run: |
-          for marker in GPU-2D-FIX GPU-V3-WRITE GPU-V3-READ; do
-            grep -aFq "$marker" crosvm_out/crosvm
-            echo "$marker OK"
-          done
-
-      - name: Publish Runtime Release
-        id: release
+  compile:
+    name: 2 - Compile and immediately preserve runtime
+    needs: prepare
+    if: needs.prepare.outputs.runtime_hit != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure build runner
+        run: bash .github/scripts/gpu-build-ci.sh setup
+      - name: Restore source checkpoint
+        uses: actions/cache/restore@v4
+        with:
+          path: crosvm_build
+          key: ${{ env.SOURCE_KEY }}
+          fail-on-cache-miss: true
+      - name: Verify restored source and prepare links
+        run: bash .github/scripts/gpu-build-ci.sh verify-source
+      - name: Restore C/C++ compiler cache
+        uses: actions/cache/restore@v4
         continue-on-error: true
+        with:
+          path: ~/.cache/droidvm-ccache
+          key: gpu-ccache-r1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: gpu-ccache-r1-
+      - name: Build boot shim
+        run: bash .github/scripts/gpu-build-ci.sh shim
+      - name: Build CrosVM and libraries
+        run: bash .github/scripts/gpu-build-ci.sh compile
+      - name: Verify binaries and create recovery package
+        id: package
+        run: bash .github/scripts/gpu-build-ci.sh package
+      - name: Save small runtime checkpoint BEFORE upload
+        continue-on-error: true
+        timeout-minutes: 8
+        uses: actions/cache/save@v4
+        with:
+          path: runtime-checkpoint
+          key: ${{ env.RUNTIME_KEY }}
+      - name: Publish runtime immediately to Releases
+        continue-on-error: true
+        timeout-minutes: 8
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -e
-          TAG="runtime-v3-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-
-          tar -czf runtime-v3.tar.gz -C crosvm_out .
-          sha256sum runtime-v3.tar.gz > runtime-v3.sha256
-
-          for attempt in 1 2 3 4 5; do
-            if { gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --title "$TAG" --notes "Experimental ARM64 GPU runtime"; } && gh release upload "$TAG" runtime-v3.tar.gz runtime-v3.sha256 --clobber; then
-              exit 0
-            fi
-            sleep 20
-          done
-          exit 1
-
-      - name: Upload patched runtime
-        continue-on-error: ${{ steps.release.outcome == 'success' }}
+        run: bash .github/scripts/gpu-build-ci.sh release
+      - name: Upload independent Actions artifact
+        continue-on-error: true
+        timeout-minutes: 8
         uses: actions/upload-artifact@v4
         with:
           name: droidvm-crosvm-gpu-fix-arm64
-          path: crosvm_out/
+          path: runtime-checkpoint/
           if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 14
+      - name: Save compiler cache for later runs
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/droidvm-ccache
+          key: gpu-ccache-r1-${{ github.run_id }}-${{ github.run_attempt }}
+
+  publish:
+    name: 3 - Recover, verify and publish
+    needs: [prepare, compile]
+    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check release from compile runner
+        id: existing_release
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p runtime-checkpoint
+          if gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern runtime-v3.tar.gz --pattern runtime-v3.sha256 --dir runtime-checkpoint --clobber && bash .github/scripts/gpu-build-ci.sh verify-package; then
+            echo 'found=true' >> "$GITHUB_OUTPUT"
+          else
+            rm -rf runtime-checkpoint
+            echo 'found=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore runtime checkpoint if needed
+        if: steps.existing_release.outputs.found != 'true'
+        id: runtime_restore
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: runtime-checkpoint
+          key: ${{ env.RUNTIME_KEY }}
+      - name: Check restored package
+        if: steps.existing_release.outputs.found != 'true'
+        id: cached_package
+        run: |
+          if bash .github/scripts/gpu-build-ci.sh verify-package; then
+            echo 'valid=true' >> "$GITHUB_OUTPUT"
+          else
+            rm -rf runtime-checkpoint
+            echo 'valid=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Recover Actions artifact if cache unavailable
+        if: steps.existing_release.outputs.found != 'true' && steps.cached_package.outputs.valid != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: droidvm-crosvm-gpu-fix-arm64
+          path: runtime-checkpoint
+      - name: Verify package integrity and V3 markers
+        run: bash .github/scripts/gpu-build-ci.sh verify-package
+      - name: Publish or repair GitHub Release
+        if: steps.existing_release.outputs.found != 'true'
+        id: release
+        continue-on-error: true
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/gpu-build-ci.sh release
+      - name: Recovery artifact if Release unavailable
+        if: steps.existing_release.outputs.found != 'true' && steps.release.outcome != 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-v3-recovery
+          path: runtime-checkpoint/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 14
+      - name: Report recovery locations
+        run: |
+          echo 'Runtime package validated.'
+          echo "Release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
+          echo "Actions: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

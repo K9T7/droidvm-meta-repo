@@ -87,12 +87,27 @@ jobs:
           grep -n 'GPU-2D-FIX' \
             rutabaga_gfx/src/rutabaga_core.rs
 
+      - name: Verify V3 source
+        run: |
+          cd crosvm_build/external/crosvm
+          git log -1 --oneline
+          grep -q GPU-V3-WRITE rutabaga_gfx/src/rutabaga_2d.rs
+          grep -q GPU-V3-READ rutabaga_gfx/src/rutabaga_2d.rs
+          grep -qi stylus src/crosvm/cmdline.rs
+
       - name: Compile CrosVM
         run: |
           sed -i 's/-j8/-j2/g' 2_build_crosvm.sh
           free -h
           df -h
           nice -n 10 bash 2_build_crosvm.sh
+
+      - name: Verify V3 binary
+        run: |
+          for marker in GPU-2D-FIX GPU-V3-WRITE GPU-V3-READ stylus; do
+            grep -aFq "$marker" crosvm_out/crosvm
+            echo "$marker OK"
+          done
 
       - name: Upload patched runtime
         uses: actions/upload-artifact@v4

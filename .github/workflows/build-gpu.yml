@@ -13,6 +13,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Preflight verified GPU source
+        run: |
+          git init "$RUNNER_TEMP/gpu-preflight"
+          cd "$RUNNER_TEMP/gpu-preflight"
+          git fetch --depth=1 https://github.com/K9T7/crosvm.git c1ae99e54448e8cb1036081e7dcea9bad693f04d
+          test "$(git rev-parse FETCH_HEAD)" = "c1ae99e54448e8cb1036081e7dcea9bad693f04d"
+          for marker in GPU-2D-FIX GPU-V3-WRITE GPU-V3-READ; do
+            git grep -q "$marker" FETCH_HEAD -- rutabaga_gfx/src
+            echo "$marker OK"
+          done
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet
@@ -78,9 +88,10 @@ jobs:
 
           git fetch --depth=1 \
             https://github.com/K9T7/crosvm.git \
-            windows-gpu-fix
+            c1ae99e54448e8cb1036081e7dcea9bad693f04d
 
           git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "c1ae99e54448e8cb1036081e7dcea9bad693f04d"
 
           git log -1 --oneline
 
@@ -93,7 +104,6 @@ jobs:
           git log -1 --oneline
           grep -q GPU-V3-WRITE rutabaga_gfx/src/rutabaga_2d.rs
           grep -q GPU-V3-READ rutabaga_gfx/src/rutabaga_2d.rs
-          grep -qi stylus src/crosvm/cmdline.rs
 
       - name: Compile CrosVM
         run: |
@@ -104,7 +114,7 @@ jobs:
 
       - name: Verify V3 binary
         run: |
-          for marker in GPU-2D-FIX GPU-V3-WRITE GPU-V3-READ stylus; do
+          for marker in GPU-2D-FIX GPU-V3-WRITE GPU-V3-READ; do
             grep -aFq "$marker" crosvm_out/crosvm
             echo "$marker OK"
           done

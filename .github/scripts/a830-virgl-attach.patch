@@ -1,0 +1,16 @@
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index 40f0878..c328a5c 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -452,6 +452,11 @@ int virgl_renderer_resource_attach_iov(int res_handle, struct iovec *iov,
+    if (!res)
+       return EINVAL;
+ 
++   /* WingPU host-3: accept a replacement backing. */
++   if (res->iov) {
++      virgl_error("attach_iov: replacing existing backing\n");
++      virgl_resource_detach_iov(res);
++   }
+    return virgl_resource_attach_iov(res, iov, num_iovs);
+ }
+ 

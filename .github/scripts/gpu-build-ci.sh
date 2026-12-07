@@ -6,7 +6,7 @@ GPU_SHA=${GPU_SHA:?}
 check_markers() {
     local file=$1 marker
     test -s "$file"
-    for marker in GPU-2D-FIX GPU-V3-WRITE GPU-V3-READ; do
+    for marker in GPU-2D-FIX GPU-V3-WRITE GPU-V3-READ GPU-V4-OFFSET; do
         grep -aFq "$marker" "$file"
         echo "$marker OK"
     done
@@ -14,7 +14,7 @@ check_markers() {
 source_markers() {
     local dir=$1 marker
     test "$(git -C "$dir" rev-parse HEAD)" = "$GPU_SHA"
-    for marker in GPU-2D-FIX GPU-V3-WRITE GPU-V3-READ; do
+    for marker in GPU-2D-FIX GPU-V3-WRITE GPU-V3-READ GPU-V4-OFFSET; do
         git -C "$dir" grep -qF "$marker" HEAD -- rutabaga_gfx/src
         echo "$marker OK"
     done
@@ -46,16 +46,18 @@ links() {
 verify_package() {
     local dir temp
     dir="$GITHUB_WORKSPACE/runtime-checkpoint"
-    (cd "$dir" && sha256sum -c runtime-v3.sha256)
+    (cd "$dir" && sha256sum -c runtime-a830.sha256)
     temp=$(mktemp -d)
     # Package comes only from this repository's trusted workflow/cache.
-    tar -xzf "$dir/runtime-v3.tar.gz" -C "$temp"
+    tar -xzf "$dir/runtime-a830.tar.gz" -C "$temp"
     test -s "$temp/crosvm"
     test -s "$temp/libvirglrenderer.so"
     test -s "$temp/libgfxstream_backend.so"
     test -s "$temp/libvncserver.so"
     grep -Fxq "GPU_SHA=$GPU_SHA" "$temp/build-receipt.txt"
     check_markers "$temp/crosvm"
+    grep -aFq "replacing existing backing" "$temp/libvirglrenderer.so"
+    grep -Fxq "GUEST_SHA=f7ee906c19d480fc4ad96b3cc5c62465770a7276" "$temp/build-receipt.txt"
     rm -rf "$temp"
 }
 case "${1:-}" in
@@ -101,6 +103,20 @@ case "${1:-}" in
         git -C crosvm_build/external/crosvm fetch --depth=1 https://github.com/K9T7/crosvm.git "$GPU_SHA"
         git -C crosvm_build/external/crosvm checkout --detach FETCH_HEAD
         source_markers crosvm_build/external/crosvm
+        while read -r project expected; do
+            dir="crosvm_build/$project"
+            if ! git -C "$dir" cat-file -e "$expected^{commit}" 2>/dev/null; then
+                git -C "$dir" fetch --depth=1 "https://github.com/Droid-VM/${project##*/}.git" "$expected" || git -C "$dir" fetch --depth=1 origin "$expected"
+            fi
+            git -C "$dir" checkout --detach "$expected"
+            test "$(git -C "$dir" rev-parse HEAD)" = "$expected"
+        done < .github/scripts/a830-host-pins.txt
+        vr=crosvm_build/external/virglrenderer
+        patch="$GITHUB_WORKSPACE/.github/scripts/a830-virgl-attach.patch"
+        if git -C "$vr" apply --check "$patch"; then git -C "$vr" apply "$patch";
+        else git -C "$vr" apply --reverse --check "$patch"; fi
+        git -C "$vr" diff --check
+        grep -Fq 'replacing existing backing' "$vr/src/virglrenderer.c"
         # Record actual revisions; don't pretend unpinned upstream dependencies were frozen previously.
         (
             cd crosvm_build
@@ -124,6 +140,10 @@ case "${1:-}" in
                 test "$(git -C "crosvm_build/$project" rev-parse HEAD)" = "$expected" ;;
             esac
         done < crosvm_build/.gpu-source-receipt
+        while read -r project expected; do
+            test "$(git -C "crosvm_build/$project" rev-parse HEAD)" = "$expected"
+        done < .github/scripts/a830-host-pins.txt
+        git -C crosvm_build/external/virglrenderer apply --reverse --check "$GITHUB_WORKSPACE/.github/scripts/a830-virgl-attach.patch"
         cat crosvm_build/.gpu-source-receipt
         df -h "$GITHUB_WORKSPACE"
         ;;
@@ -152,11 +172,13 @@ case "${1:-}" in
         for f in libvirglrenderer.so libgfxstream_backend.so libvncserver.so; do
             test -s "crosvm_out/$f"
         done
+        grep -aFq 'replacing existing backing' crosvm_out/libvirglrenderer.so
         # Include provenance without altering binaries.
         cp crosvm_build/.gpu-source-receipt crosvm_out/build-receipt.txt
+        printf "GUEST_SHA=f7ee906c19d480fc4ad96b3cc5c62465770a7276\n" >> crosvm_out/build-receipt.txt
         mkdir -p runtime-checkpoint
-        tar -czf runtime-checkpoint/runtime-v3.tar.gz -C crosvm_out .
-        (cd runtime-checkpoint && sha256sum runtime-v3.tar.gz > runtime-v3.sha256)
+        tar -czf runtime-checkpoint/runtime-a830.tar.gz -C crosvm_out .
+        (cd runtime-checkpoint && sha256sum runtime-a830.tar.gz > runtime-a830.sha256)
         verify_package
         ls -lh runtime-checkpoint
         ;;
@@ -166,7 +188,7 @@ case "${1:-}" in
     release)
         verify_package
         for attempt in 1 2 3; do
-            if { timeout 45s gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || timeout 60s gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$RELEASE_TAG" --notes "Experimental DroidVM ARM64 GPU runtime; source $GPU_SHA"; } && timeout 90s gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" runtime-checkpoint/runtime-v3.tar.gz runtime-checkpoint/runtime-v3.sha256 --clobber; then
+            if { timeout 45s gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || timeout 60s gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$RELEASE_TAG" --notes "Experimental DroidVM ARM64 GPU runtime; source $GPU_SHA"; } && timeout 90s gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" runtime-checkpoint/runtime-a830.tar.gz runtime-checkpoint/runtime-a830.sha256 --clobber; then
                 echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
                 exit 0
             fi

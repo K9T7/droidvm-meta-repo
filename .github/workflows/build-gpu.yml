@@ -21,10 +21,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  GPU_SHA: c1ae99e54448e8cb1036081e7dcea9bad693f04d
-  SOURCE_KEY: gpu-source-r1-c1ae99e-d51db04-${{ inputs.cache_epoch || '1' }}
-  RUNTIME_KEY: gpu-runtime-r1-c1ae99e-d51db04-${{ inputs.cache_epoch || '1' }}
-  RELEASE_TAG: runtime-v3-${{ github.run_id }}
+  GPU_SHA: 68d28297372e13bd1bfe5244ac66eb8478d97ca9
+  SOURCE_KEY: gpu-source-a830-68d28297372e-f7ee906c19d4-d51db04-${{ inputs.cache_epoch || '1' }}
+  RUNTIME_KEY: gpu-runtime-a830-68d28297372e-f7ee906c19d4-d51db04-${{ inputs.cache_epoch || '1' }}
+  RELEASE_TAG: runtime-a830-${{ github.run_id }}
 
 jobs:
   prepare:
@@ -159,7 +159,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p runtime-checkpoint
-          if gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern runtime-v3.tar.gz --pattern runtime-v3.sha256 --dir runtime-checkpoint --clobber && bash .github/scripts/gpu-build-ci.sh verify-package; then
+          if gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern runtime-a830.tar.gz --pattern runtime-a830.sha256 --dir runtime-checkpoint --clobber && bash .github/scripts/gpu-build-ci.sh verify-package; then
             echo 'found=true' >> "$GITHUB_OUTPUT"
           else
             rm -rf runtime-checkpoint
@@ -203,7 +203,7 @@ jobs:
         if: steps.existing_release.outputs.found != 'true' && steps.release.outcome != 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: runtime-v3-recovery
+          name: runtime-a830-recovery
           path: runtime-checkpoint/
           if-no-files-found: error
           compression-level: 0

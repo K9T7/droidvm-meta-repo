@@ -19,7 +19,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,7 +75,23 @@ jobs:
       - name: Build boot shim (R3)
         run: bash .github/scripts/gpu-build-ci.sh shim
       - name: Build device-only CrosVM and collect libraries (R3)
-        run: bash .github/scripts/gpu-build-ci.sh compile
+        shell: bash
+        run: |
+          echo "R5c: reduced build parallelism"
+          free -h
+          df -h
+          (
+            while true; do
+              date
+              free -h
+              cat /proc/pressure/memory || true
+              df -h .
+              sleep 60
+            done
+          ) &
+          MONITOR=$!
+          trap 'kill "$MONITOR" 2>/dev/null || true' EXIT
+          bash .github/scripts/gpu-build-ci.sh compile
       - name: Check collected R5 library ABI and markers
         run: |
           python3 .github/scripts/a830-r5-select.py original/libvirglrenderer.so crosvm_out/libvirglrenderer.so r5-package "$OLD_LIB_HASH"

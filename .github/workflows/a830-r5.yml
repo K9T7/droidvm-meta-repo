@@ -50,22 +50,35 @@ jobs:
           python3 .github/scripts/a830-r5-patch.py "$v/src/drm/drm2kgsl/drm2kgsl_renderer.c" "$SOURCE_HASH"
           git -C "$v" diff --check
           git -C "$v" diff -- src/drm/drm2kgsl/drm2kgsl_renderer.c
-      - name: Build only libvirglrenderer
-        shell: bash
-        run: |
-          cd crosvm_build
-          # Soong envsetup/lunch expect a normal shell without nounset.
-          source build/envsetup.sh
-          lunch aosp_arm64 trunk_staging eng
-          ALLOW_MISSING_DEPENDENCIES=true TARGET_BUILD_UNBUNDLED=true m libvirglrenderer -j2
-      - name: Download original reference and check ABI
+      - name: Validate original R3 reference before compiling
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p original r5-package
-          gh release download runtime-a830-47724897335 --repo "$GITHUB_REPOSITORY" --pattern runtime-a830.tar.gz --pattern runtime-a830.sha256 --dir original || gh run download 47724897335 --repo "$GITHUB_REPOSITORY" -n droidvm-crosvm-gpu-fix-arm64 --dir original
+          if ! gh release download runtime-a830-47724897335 --repo "$GITHUB_REPOSITORY" --pattern runtime-a830.tar.gz --pattern runtime-a830.sha256 --dir original --clobber; then
+            rm -rf original
+            mkdir original
+            gh run download 47724897335 --repo "$GITHUB_REPOSITORY" -n droidvm-crosvm-gpu-fix-arm64 --dir original
+          fi
           (cd original; sha256sum -c runtime-a830.sha256; tar -xzf runtime-a830.tar.gz)
-          python3 .github/scripts/a830-r5-select.py original/libvirglrenderer.so crosvm_build/out/soong/.intermediates/external/virglrenderer r5-package "$OLD_LIB_HASH"
+          printf '%s  %s\n' "$OLD_LIB_HASH" original/libvirglrenderer.so | sha256sum -c -
+          readelf -h original/libvirglrenderer.so
+          nm -D --defined-only original/libvirglrenderer.so > /dev/null
+      # R5b: proven R3 compile route; publish only virglrenderer
+      - name: Restore C/C++ compiler cache from R3
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: ~/.cache/droidvm-ccache
+          key: gpu-ccache-r1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: gpu-ccache-r1-
+      - name: Build boot shim (R3)
+        run: bash .github/scripts/gpu-build-ci.sh shim
+      - name: Build device-only CrosVM and collect libraries (R3)
+        run: bash .github/scripts/gpu-build-ci.sh compile
+      - name: Check collected R5 library ABI and markers
+        run: |
+          python3 .github/scripts/a830-r5-select.py original/libvirglrenderer.so crosvm_out/libvirglrenderer.so r5-package "$OLD_LIB_HASH"
           printf 'R5_COMMIT=%s\nVIRGL_SHA=%s\nOLD_LIB_HASH=%s\nSOURCE_HASH=%s\n' "$GITHUB_SHA" "$VIRGL_SHA" "$OLD_LIB_HASH" "$SOURCE_HASH" > r5-package/receipt.txt
           (cd r5-package; sha256sum libvirglrenderer.so > SHA256SUMS)
       - uses: actions/upload-artifact@v4

@@ -14,13 +14,13 @@ def abi(p):
     exports=sorted((x.split()[0],x.split()[1].upper()) for x in syms.splitlines() if len(x.split())>=2)
     return needed,soname,exports
 base=abi(old); matches=[]
-for p in sorted(root.rglob('libvirglrenderer.so')):
-    if 'unstripped' in p.parts or 'android_arm64' not in str(p) or '_shared' not in str(p): continue
-    if b'A830-R5-VA64' not in p.read_bytes(): continue
-    if b'replacing existing backing' not in p.read_bytes(): continue
-    try:
-        if abi(p)==base: matches.append(p)
-    except (AssertionError,subprocess.CalledProcessError): pass
+p=root
+if not p.is_file(): raise SystemExit(f'R5b: collected library missing: {p}')
+data=p.read_bytes()
+if b'A830-R5-VA64' not in data or b'replacing existing backing' not in data:
+    raise SystemExit('R5b: missing R5/R3 marker')
+if abi(p)!=base: raise SystemExit('R5b: collected library ABI differs from original')
+matches.append(p)
 if not matches: raise SystemExit('R5: no ARM64 shared library with matching ABI and both markers')
 by_hash={hashlib.sha256(p.read_bytes()).hexdigest():p for p in matches}
 if len(by_hash)!=1: raise SystemExit(f'R5: ambiguous ABI-compatible variants: {matches}')

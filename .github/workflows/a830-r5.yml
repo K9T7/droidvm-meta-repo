@@ -1,0 +1,76 @@
+name: DroidVM A830 R5 library only
+on:
+  push:
+    branches: [windows-gpu-fix]
+    paths: ['.github/workflows/a830-r5.yml', '.github/scripts/a830-r5-*.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: droidvm-a830-r5
+  cancel-in-progress: false
+env:
+  GPU_SHA: 68d28297372e13bd1bfe5244ac66eb8478d97ca9
+  SOURCE_KEY: gpu-source-a830-68d28297372e-f7ee906c19d4-d51db04-1
+  VIRGL_SHA: 899a4e179a5793c5aa86bbf0799b0683c6746422
+  SOURCE_HASH: 3209fa1ec90de246d762ad3cb4cf3f39286bda312d921d90fb449305b0329884
+  OLD_LIB_HASH: a0ef3da32154ef999afebe1dffb48e76ad4a3efe6f44ca5642b0b4b711007eaf
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure the same runner as R3
+        run: bash .github/scripts/gpu-build-ci.sh setup
+      - name: Reuse R3 source checkpoint
+        id: source
+        uses: actions/cache/restore@v4
+        with:
+          path: crosvm_build
+          key: ${{ env.SOURCE_KEY }}
+      - name: Recover sources if checkpoint expired
+        if: steps.source.outputs.cache-hit != 'true'
+        run: bash .github/scripts/gpu-build-ci.sh prepare
+      - name: Preserve pristine source checkpoint
+        if: steps.source.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: crosvm_build
+          key: ${{ env.SOURCE_KEY }}
+      - name: Verify exact R3 inputs and apply R5
+        run: |
+          bash .github/scripts/gpu-build-ci.sh verify-source
+          v=crosvm_build/external/virglrenderer
+          test "$(git -C "$v" rev-parse HEAD)" = "$VIRGL_SHA"
+          python3 .github/scripts/a830-r5-patch.py "$v/src/drm/drm2kgsl/drm2kgsl_renderer.c" "$SOURCE_HASH"
+          git -C "$v" diff --check
+          git -C "$v" diff -- src/drm/drm2kgsl/drm2kgsl_renderer.c
+      - name: Build only libvirglrenderer
+        shell: bash
+        run: |
+          cd crosvm_build
+          # Soong envsetup/lunch expect a normal shell without nounset.
+          source build/envsetup.sh
+          lunch aosp_arm64 trunk_staging eng
+          ALLOW_MISSING_DEPENDENCIES=true TARGET_BUILD_UNBUNDLED=true m libvirglrenderer -j2
+      - name: Download original reference and check ABI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p original r5-package
+          gh release download runtime-a830-47724897335 --repo "$GITHUB_REPOSITORY" --pattern runtime-a830.tar.gz --pattern runtime-a830.sha256 --dir original || gh run download 47724897335 --repo "$GITHUB_REPOSITORY" -n droidvm-crosvm-gpu-fix-arm64 --dir original
+          (cd original; sha256sum -c runtime-a830.sha256; tar -xzf runtime-a830.tar.gz)
+          python3 .github/scripts/a830-r5-select.py original/libvirglrenderer.so crosvm_build/out/soong/.intermediates/external/virglrenderer r5-package "$OLD_LIB_HASH"
+          printf 'R5_COMMIT=%s\nVIRGL_SHA=%s\nOLD_LIB_HASH=%s\nSOURCE_HASH=%s\n' "$GITHUB_SHA" "$VIRGL_SHA" "$OLD_LIB_HASH" "$SOURCE_HASH" > r5-package/receipt.txt
+          (cd r5-package; sha256sum libvirglrenderer.so > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: a830-r5-libvirglrenderer-arm64
+          path: r5-package/
+          if-no-files-found: error
+          retention-days: 30

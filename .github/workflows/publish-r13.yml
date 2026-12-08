@@ -1,0 +1,49 @@
+name: Publish verified R13 runtime
+on:
+  push:
+    branches: [windows-gpu-fix]
+    paths: ['.github/workflows/publish-r13.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: publish-r13
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: '48117058474'
+      PIN: 67f50bb4db56780dfdf1cd1c2143fde751322033
+      BIN: 123a0a757806e0d00db3ad4f461c7cf4b83b89bc40d03519f842a4596f6469db
+      BASE: d51071eea75ccca0047a6103e72c4d95b541c4764eccb5f144e58b4bcb180919
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify original build and exact device-tested binary
+        run: |
+          set -euo pipefail
+          test "$(gh run view "$RUN" -R "$GITHUB_REPOSITORY" --json conclusion --jq .conclusion)" = success
+          test "$(gh run view "$RUN" -R "$GITHUB_REPOSITORY" --json headSha --jq .headSha)" = "$PIN"
+          mkdir -p payload dist
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n R13-dynamic-pool-crosvm-arm64 -D payload
+          (cd payload && sha256sum -c SHA256SUMS.txt)
+          printf '%s  %s\n' "$BIN" payload/crosvm | sha256sum -c -
+          test "$(cat payload/EXPECTED-BASE-CROSVM.sha256)" = "$BASE"
+          grep -Fx 'R13_SHA=238e5857629254216295d1bde8d7c6cfaf324eb7' payload/receipt.txt
+          cp scripts/r13/install-r13.sh scripts/r13/README.md payload/
+          bash -n payload/install-r13.sh
+          (cd payload && sha256sum crosvm install-r13.sh README.md receipt.txt BASE-SOURCES.txt EXPECTED-BASE-CROSVM.sha256 ELF-NEEDED.txt ELF-INTERPRETER.txt > SHA256SUMS.txt)
+          (cd payload && zip -q -9 ../dist/DroidVM-R13-Dynamic-Pool-arm64.zip *)
+          (cd dist && sha256sum DroidVM-R13-Dynamic-Pool-arm64.zip > SHA256SUMS.txt)
+      - name: Publish immutable release
+        run: |
+          set -euo pipefail
+          if gh release view r13-dynamic-pool -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release exists; refusing overwrite"; exit 1
+          fi
+          gh release create r13-dynamic-pool dist/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "R13 | Dynamic GPU Pool (ARM64)" --notes-file scripts/r13/README.md --prerelease
+          gh release view r13-dynamic-pool -R "$GITHUB_REPOSITORY" --json url,assets

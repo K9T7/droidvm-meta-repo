@@ -1,3 +1,20 @@
+# DroidVM host runtime integration (unofficial fork)
+
+## R13 — Dynamic GPU Pool
+
+Backports feature 7 from Droid-VM wingpu to the R3 host: the Windows R12 driver receives the actual pool GPA and size on each cold boot, rather than relying on the fixed 4 GiB registry fallback.
+
+- [Download R13 / installation and rollback](https://github.com/K9T7/droidvm-meta-repo/releases/tag/r13-dynamic-pool)
+- [Exact CrosVM source](https://github.com/K9T7/crosvm/tree/238e5857629254216295d1bde8d7c6cfaf324eb7)
+- [Verified build](https://github.com/K9T7/droidvm-meta-repo/actions/runs/48117058474)
+- [Main project and documentation](https://github.com/K9T7/DroidVM)
+
+Reference REDMAGIC 10S Pro owner reports successful 8 GiB start after restarting the daemon; negotiation log and additional device tests pending. R13 is not a generic drop-in for upstream APKs. Use only the checksum-matching R3 runtime; keep R12 in Windows.
+
+Original upstream build instructions below, preserved for attribution and reference.
+
+---
+
 # Droidvm Build
 
 DroidVM 的 meta repo：建置流程、跨 repo 文件、guest kernel 補丁。

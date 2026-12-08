@@ -1,0 +1,109 @@
+name: R13 Dynamic GPU Pool (CrosVM only)
+on:
+  push:
+    branches: [windows-gpu-fix]
+    paths: ['.github/workflows/r13-dynamic-pool.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: droidvm-r13-pool
+  cancel-in-progress: false
+env:
+  GPU_SHA: 68d28297372e13bd1bfe5244ac66eb8478d97ca9
+  R13_SHA: 238e5857629254216295d1bde8d7c6cfaf324eb7
+  SOURCE_KEY: gpu-source-a830-68d28297372e-f7ee906c19d4-d51db04-1
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure the known R3 build environment
+        run: bash .github/scripts/gpu-build-ci.sh setup
+      - name: Reuse known R3 source checkpoint
+        id: source
+        uses: actions/cache/restore@v4
+        with:
+          path: crosvm_build
+          key: ${{ env.SOURCE_KEY }}
+      - name: Recover baseline sources if needed
+        if: steps.source.outputs.cache-hit != 'true'
+        run: bash .github/scripts/gpu-build-ci.sh prepare
+      - name: Preserve pristine source checkpoint
+        if: steps.source.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: crosvm_build
+          key: ${{ env.SOURCE_KEY }}
+      - name: Verify baseline and backport feature 7 only
+        run: |
+          set -euo pipefail
+          bash .github/scripts/gpu-build-ci.sh verify-source
+          c=crosvm_build/external/crosvm
+          git -C "$c" fetch --depth=1 https://github.com/K9T7/crosvm.git "$R13_SHA"
+          test "$(git -C "$c" rev-parse FETCH_HEAD)" = "$R13_SHA"
+          git -C "$c" checkout --detach "$R13_SHA"
+          git -C "$c" diff --check "$GPU_SHA" "$R13_SHA"
+          git -C "$c" diff --stat "$GPU_SHA" "$R13_SHA"
+          git -C "$c" grep -F 'R13-GPU-BOOT-POOL:' -- src/crosvm/sys/linux/gpu.rs
+          rustc --edition=2021 --test "$c/devices/src/virtio/gpu/boot_pool.rs" -o /tmp/r13-pool-tests
+          /tmp/r13-pool-tests
+      - name: Retrieve exact known working host reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p original
+          if ! gh release download runtime-a830-47724897335 -R "$GITHUB_REPOSITORY" -p runtime-a830.tar.gz -p runtime-a830.sha256 -D original; then
+            rm -rf original; mkdir original
+            gh run download 47724897335 -R "$GITHUB_REPOSITORY" -n droidvm-crosvm-gpu-fix-arm64 -D original
+          fi
+          (cd original; sha256sum -c runtime-a830.sha256; tar -xzf runtime-a830.tar.gz)
+          grep -Fx "GPU_SHA=$GPU_SHA" original/build-receipt.txt
+          test -s original/crosvm
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: ~/.cache/droidvm-ccache
+          key: gpu-ccache-r1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: gpu-ccache-r1-
+      - name: Build boot shim
+        run: bash .github/scripts/gpu-build-ci.sh shim
+      - name: Build patched CrosVM with baseline libraries
+        run: bash .github/scripts/gpu-build-ci.sh compile
+      - name: Verify and package only CrosVM
+        run: |
+          set -euo pipefail
+          mkdir -p r13
+          old=original/crosvm
+          new=crosvm_out/crosvm
+          test -s "$new"
+          readelf -h "$new" | grep -F AArch64
+          readelf -l "$old" | grep 'Requesting program interpreter' > /tmp/oldinterp
+          readelf -l "$new" | grep 'Requesting program interpreter' > /tmp/newinterp
+          diff -u /tmp/oldinterp /tmp/newinterp
+          readelf -d "$old" | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p' | sort > /tmp/olddeps
+          readelf -d "$new" | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p' | sort > /tmp/newdeps
+          diff -u /tmp/olddeps /tmp/newdeps
+          for marker in GPU-2D-FIX GPU-V3-WRITE GPU-V3-READ GPU-V4-OFFSET R13-GPU-BOOT-POOL DVMPOOL1; do
+            grep -aFq "$marker" "$new"
+          done
+          cp "$new" r13/crosvm
+          sha256sum "$old" | awk '{print $1}' > r13/EXPECTED-BASE-CROSVM.sha256
+          cp /tmp/newdeps r13/ELF-NEEDED.txt
+          printf 'BASE_SHA=%s\nR13_SHA=%s\nMETA_SHA=%s\n' "$GPU_SHA" "$R13_SHA" "$GITHUB_SHA" > r13/receipt.txt
+          cp crosvm_build/.gpu-source-receipt r13/BASE-SOURCES.txt
+          (cd r13 && sha256sum crosvm > SHA256SUMS.txt)
+          ls -lh r13
+      - uses: actions/upload-artifact@v4
+        with:
+          name: R13-dynamic-pool-crosvm-arm64
+          path: r13/
+          if-no-files-found: error
+          retention-days: 90

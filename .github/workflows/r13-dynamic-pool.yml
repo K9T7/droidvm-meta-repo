@@ -77,6 +77,16 @@ jobs:
         run: bash .github/scripts/gpu-build-ci.sh shim
       - name: Build patched CrosVM with baseline libraries
         run: bash .github/scripts/gpu-build-ci.sh compile
+      - name: Preserve build before compatibility checks
+        uses: actions/upload-artifact@v4
+        with:
+          name: R13-unverified-build
+          path: |
+            crosvm_out/crosvm
+            crosvm_build/.gpu-source-receipt
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
       - name: Verify and package only CrosVM
         run: |
           set -euo pipefail
@@ -84,19 +94,17 @@ jobs:
           old=original/crosvm
           new=crosvm_out/crosvm
           test -s "$new"
-          readelf -h "$new" | grep -F AArch64
-          readelf -l "$old" | grep 'Requesting program interpreter' > /tmp/oldinterp
-          readelf -l "$new" | grep 'Requesting program interpreter' > /tmp/newinterp
-          diff -u /tmp/oldinterp /tmp/newinterp
-          readelf -d "$old" | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p' | sort > /tmp/olddeps
-          readelf -d "$new" | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p' | sort > /tmp/newdeps
-          diff -u /tmp/olddeps /tmp/newdeps
-          for marker in GPU-2D-FIX GPU-V3-WRITE GPU-V3-READ GPU-V4-OFFSET R13-GPU-BOOT-POOL DVMPOOL1; do
-            grep -aFq "$marker" "$new"
+          # Compare the real PT_INTERP payload, not localized readelf formatting.
+          # The original Android executable may be a PIE with no PT_INTERP.
+          python3 .github/scripts/r13-verify-elf.py "$old" "$new" r13
+          for marker in GPU-2D-FIX GPU-V3-WRITE GPU-V3-READ GPU-V4-OFFSET R13-GPU-BOOT-POOL; do
+            if ! grep -aFq "$marker" "$new"; then echo "Missing binary marker: $marker"; exit 1; fi
+            echo "Marker OK: $marker"
           done
+          # DVMPOOL1 wire bytes are checked by the Rust descriptor tests;
+          # optimized machine code need not contain the contiguous ASCII literal.
           cp "$new" r13/crosvm
           sha256sum "$old" | awk '{print $1}' > r13/EXPECTED-BASE-CROSVM.sha256
-          cp /tmp/newdeps r13/ELF-NEEDED.txt
           printf 'BASE_SHA=%s\nR13_SHA=%s\nMETA_SHA=%s\n' "$GPU_SHA" "$R13_SHA" "$GITHUB_SHA" > r13/receipt.txt
           cp crosvm_build/.gpu-source-receipt r13/BASE-SOURCES.txt
           (cd r13 && sha256sum crosvm > SHA256SUMS.txt)
